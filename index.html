@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <title>Employee Attendance</title>
+  <style>
+    :root {
+      --bg: #f4f6f9;
+      --card: #ffffff;
+      --primary: #0f62fe;
+      --primary-hover: #0353e9;
+      --success: #198038;
+      --danger: #da1e28;
+      --text: #161616;
+      --muted: #525252;
+      --border: #dde1e6;
+    }
+    * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); display: flex; justify-content: center; padding: 20px 14px; }
+    .container { width: 100%; max-width: 440px; background: var(--card); border-radius: 12px; padding: 24px; box-shadow: 0 4px 16px rgba(0,0,0,0.06); }
+    h1 { font-size: 1.3rem; margin: 0 0 4px; }
+    .subtitle { font-size: 0.85rem; color: var(--muted); margin: 0 0 20px; }
+    label { display: block; font-size: 0.85rem; font-weight: 600; margin-bottom: 6px; }
+    select, input[type="text"], textarea {
+      width: 100%; padding: 12px; border: 1px solid var(--border); border-radius: 8px;
+      font-size: 1rem; margin-bottom: 16px; outline: none; background: #fff;
+    }
+    select:disabled { background: #f4f6f9; color: var(--text); font-weight: 600; }
+    select:focus, input[type="text"]:focus, textarea:focus { border-color: var(--primary); }
+    .toggle-group { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 16px; }
+    .toggle-btn {
+      padding: 12px; border: 1.5px solid var(--border); border-radius: 8px; background: #fff;
+      font-weight: 600; font-size: 0.95rem; cursor: pointer; text-align: center;
+    }
+    .toggle-btn.active.in { border-color: var(--success); background: #defbe6; color: var(--success); }
+    .toggle-btn.active.out { border-color: var(--danger); background: #fff1f1; color: var(--danger); }
+    .gps-box {
+      background: #f8f9fb; border: 1px solid var(--border); border-radius: 8px;
+      padding: 12px; margin-bottom: 18px; font-size: 0.85rem;
+    }
+    .gps-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+    .refresh-btn {
+      background: none; border: 1px solid var(--border); border-radius: 6px;
+      padding: 4px 10px; font-size: 0.8rem; cursor: pointer;
+    }
+    .gps-coords { color: var(--muted); line-height: 1.4; }
+    .gps-coords a { color: var(--primary); text-decoration: none; font-weight: 500; }
+    .submit-btn {
+      width: 100%; padding: 14px; border: none; border-radius: 8px; background: var(--primary);
+      color: #fff; font-size: 1rem; font-weight: 600; cursor: pointer;
+    }
+    .submit-btn:disabled { background: #a8a8a8; cursor: not-allowed; }
+    .submit-btn:hover:not(:disabled) { background: var(--primary-hover); }
+    .status-card {
+      margin-top: 16px; padding: 14px; border-radius: 8px; font-size: 0.88rem; line-height: 1.45; display: none;
+    }
+    .status-card.ok { display: block; background: #defbe6; color: #0e6027; border: 1px solid #a7f0ba; }
+    .status-card.err { display: block; background: #fff1f1; color: #a2191f; border: 1px solid #ffb3b8; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>Daily Attendance</h1>
+    <p class="subtitle">Web Attendance Portal • GPS Verification Required</p>
+
+    <label for="company">Company</label>
+    <select id="company"></select>
+
+    <label>Attendance Type</label>
+    <div class="toggle-group">
+      <button type="button" class="toggle-btn active in" id="btnIn" onclick="setType('Clock In')">Clock In</button>
+      <button type="button" class="toggle-btn" id="btnOut" onclick="setType('Clock Out')">Clock Out</button>
+    </div>
+
+    <label for="nip">NIP (Employee ID)</label>
+    <input type="text" id="nip" placeholder="e.g. 20240105" autocomplete="off" />
+
+    <div class="gps-box">
+      <div class="gps-header">
+        <strong>GPS Location</strong>
+        <button type="button" class="refresh-btn" onclick="captureGPS()">Refresh GPS</button>
+      </div>
+      <div class="gps-coords" id="gpsStatus">Requesting GPS permission...</div>
+    </div>
+
+    <label for="notes">Branch / Notes (Optional)</label>
+    <textarea id="notes" rows="2" placeholder="e.g. Head Office / Branch / WFH"></textarea>
+
+    <button type="button" class="submit-btn" id="submitBtn" disabled onclick="submitAttendance()">
+      Waiting for GPS...
+    </button>
+
+    <div class="status-card" id="resultCard"></div>
+  </div>
+
+  <script>
+    // Map each company slug to its own Google Apps Script Web App URL
+    const COMPANIES = {
+      "pt-testing": {
+        name: "PT Testing",
+        scriptUrl: "https://script.google.com/macros/s/AKfycbyKJRVTY8efPRrCtY83yUn7OCXzRCXxKQ9o4YAtbub97hXdzYDhb_h0-ZKD5NDduywi/exec"
+      },
+    };
+
+    let attendanceType = "Clock In";
+    let coords = null;
+
+    const companySelect = document.getElementById("company");
+    const nipInput = document.getElementById("nip");
+
+    function initCompanySelector() {
+      const params = new URLSearchParams(window.location.search);
+      const urlCompany = (params.get("c") || "").toLowerCase().trim();
+      const savedCompany = localStorage.getItem("saved_company");
+
+      Object.entries(COMPANIES).forEach(([slug, cfg]) => {
+        const opt = document.createElement("option");
+        opt.value = slug;
+        opt.textContent = cfg.name;
+        companySelect.appendChild(opt);
+      });
+
+      if (urlCompany && COMPANIES[urlCompany]) {
+        companySelect.value = urlCompany;
+        companySelect.disabled = true; // Lock selector when using company-specific link
+      } else if (savedCompany && COMPANIES[savedCompany]) {
+        companySelect.value = savedCompany;
+      }
+
+      const savedNip = localStorage.getItem("saved_nip");
+      if (savedNip) nipInput.value = savedNip;
+    }
+
+    function setType(type) {
+      attendanceType = type;
+      document.getElementById("btnIn").className = "toggle-btn" + (type === "Clock In" ? " active in" : "");
+      document.getElementById("btnOut").className = "toggle-btn" + (type === "Clock Out" ? " active out" : "");
+      updateSubmitState();
+    }
+
+    function updateSubmitState() {
+      const btn = document.getElementById("submitBtn");
+      const hasNip = nipInput.value.trim().length > 0;
+      const hasCompany = Boolean(COMPANIES[companySelect.value]);
+
+      if (!hasCompany) {
+        btn.disabled = true;
+        btn.textContent = "Select a Company";
+      } else if (!coords) {
+        btn.disabled = true;
+        btn.textContent = "Waiting for GPS...";
+      } else if (!hasNip) {
+        btn.disabled = true;
+        btn.textContent = "Enter NIP to Submit";
+      } else {
+        btn.disabled = false;
+        btn.textContent = `Submit ${attendanceType}`;
+      }
+    }
+
+    nipInput.addEventListener("input", updateSubmitState);
+    companySelect.addEventListener("change", updateSubmitState);
+
+    function captureGPS() {
+      const gpsStatus = document.getElementById("gpsStatus");
+      coords = null;
+      updateSubmitState();
+
+      if (!navigator.geolocation) {
+        gpsStatus.textContent = "Geolocation is not supported by this browser.";
+        return;
+      }
+
+      gpsStatus.textContent = "Acquiring satellite/network fix...";
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          coords = {
+            lat: pos.coords.latitude.toFixed(6),
+            lng: pos.coords.longitude.toFixed(6),
+            accuracy: Math.round(pos.coords.accuracy)
+          };
+          gpsStatus.innerHTML = `
+            Lat: <strong>${coords.lat}</strong>, Lng: <strong>${coords.lng}</strong> (±${coords.accuracy}m)<br/>
+            <a href="https://www.google.com/maps?q=${coords.lat},${coords.lng}" target="_blank" rel="noopener">Verify on Google Maps ↗</a>
+          `;
+          updateSubmitState();
+        },
+        (err) => {
+          gpsStatus.textContent = `GPS Error (${err.message}). Enable location permissions and tap Refresh GPS.`;
+          updateSubmitState();
+        },
+        { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
+      );
+    }
+
+    async function submitAttendance() {
+      const companyKey = companySelect.value;
+      const company = COMPANIES[companyKey];
+      const nip = nipInput.value.trim();
+      const notes = document.getElementById("notes").value.trim();
+      const btn = document.getElementById("submitBtn");
+      const card = document.getElementById("resultCard");
+
+      if (!company || !nip || !coords) return;
+
+      btn.disabled = true;
+      btn.textContent = `Sending to ${company.name}...`;
+      card.className = "status-card";
+
+      const payload = {
+        nip: nip,
+        type: attendanceType,
+        lat: coords.lat,
+        lng: coords.lng,
+        accuracy: coords.accuracy,
+        notes: notes,
+        userAgent: navigator.userAgent
+      };
+
+      try {
+        const res = await fetch(company.scriptUrl, {
+          method: "POST",
+          headers: { "Content-Type": "text/plain;charset=utf-8" },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+
+        if (data.status === "success") {
+          localStorage.setItem("saved_company", companyKey);
+          localStorage.setItem("saved_nip", nip);
+          card.className = "status-card ok";
+          card.innerHTML = `
+            <strong>${data.type} Recorded (${company.name})</strong><br/>
+            NIP: ${nip} (${data.employeeName})<br/>
+            Time: ${data.timestamp} WIB
+          `;
+          document.getElementById("notes").value = "";
+        } else {
+          throw new Error(data.message || "Submission failed");
+        }
+      } catch (err) {
+        card.className = "status-card err";
+        card.textContent = `Failed to send: ${err.message}`;
+      } finally {
+        updateSubmitState();
+      }
+    }
+
+    window.addEventListener("load", () => {
+      initCompanySelector();
+      captureGPS();
+    });
+  </script>
+</body>
+</html>
